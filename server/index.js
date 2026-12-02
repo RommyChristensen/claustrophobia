@@ -65,6 +65,7 @@ io.on('connection', (socket) => {
   socket.on('join', guard(socket, ({ slot }) => game.join(t(), slot)));
   socket.on('leave', guard(socket, () => game.leave(t())));
   socket.on('move', guard(socket, ({ dir }) => game.move(t(), dir)));
+  socket.on('ability', guard(socket, ({ kind, x, y, target }) => game.useAbility(t(), kind, { x, y, target })));
 
   socket.on('admin', guard(socket, ({ action, team, slot, value, winner }) => {
     requireAdmin(socket);

@@ -6,7 +6,7 @@
   <title>Claustrophobia</title>
   <meta name="theme-color" content="#0b0d12" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&family=Roboto:wght@400;500;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
@@ -26,47 +26,51 @@
     </div>
   </section>
 
-  <!-- LOBBY -->
+  <!-- LOBBY (desktop: a 2752x1536 stage scaled to the screen; positions are measured from the design) -->
   <section id="screen-lobby" class="screen">
-    <header class="topbar">
-      <div class="brand">CLAUSTROPHOBIA</div>
-      <div class="who"><span id="lobby-me"></span><button class="btn btn-ghost btn-sm" data-action="logout">Log out</button></div>
-    </header>
-    <div class="lobby-status" id="lobby-status"></div>
-    <div class="pools">
+    <div class="lobby-stage">
+      <img class="lobby-title" src="background/lobby-title.jpg" alt="Claustrophobia" />
+      <div class="lobby-who"><span id="lobby-me"></span><button class="stone-btn" data-action="logout">Log out</button></div>
+      <div class="lobby-status" id="lobby-status"></div>
       <div class="pool team-miner1">
+        <div class="card-window"></div>
+        <img class="card-frame" src="background/lobby-frame-miner1.png" alt="" />
         <h2>Miner Team 1</h2>
-        <div class="slot" data-slot="miner1.miner"></div>
-        <div class="slot" data-slot="miner1.navigator"></div>
+        <div class="slot" data-slot="miner1.miner" style="--por:url(/background/lobby-por-boy-teal.png)"></div>
+        <div class="slot" data-slot="miner1.navigator" style="--por:url(/background/lobby-por-boy-teal.png)"></div>
         <div class="pool-lives">
           <span>Lives</span>
           <div class="stepper">
-            <button class="btn btn-ghost btn-sm admin-only" data-lives="-1" data-team="miner1" aria-label="Fewer lives">−</button>
+            <button class="stone-btn stone-sq admin-only" data-lives="-1" data-team="miner1" aria-label="Fewer lives">−</button>
             <span class="lives-value" data-lives-for="miner1">3</span>
-            <button class="btn btn-ghost btn-sm admin-only" data-lives="1" data-team="miner1" aria-label="More lives">+</button>
+            <button class="stone-btn stone-sq admin-only" data-lives="1" data-team="miner1" aria-label="More lives">+</button>
           </div>
         </div>
       </div>
       <div class="pool team-miner2">
+        <div class="card-window"></div>
+        <img class="card-frame" src="background/lobby-frame-miner2.png" alt="" />
         <h2>Miner Team 2</h2>
-        <div class="slot" data-slot="miner2.miner"></div>
-        <div class="slot" data-slot="miner2.navigator"></div>
+        <div class="slot" data-slot="miner2.miner" style="--por:url(/background/lobby-por-girl-amber.png)"></div>
+        <div class="slot" data-slot="miner2.navigator" style="--por:url(/background/lobby-por-girl-amber.png)"></div>
         <div class="pool-lives">
           <span>Lives</span>
           <div class="stepper">
-            <button class="btn btn-ghost btn-sm admin-only" data-lives="-1" data-team="miner2" aria-label="Fewer lives">−</button>
+            <button class="stone-btn stone-sq admin-only" data-lives="-1" data-team="miner2" aria-label="Fewer lives">−</button>
             <span class="lives-value" data-lives-for="miner2">3</span>
-            <button class="btn btn-ghost btn-sm admin-only" data-lives="1" data-team="miner2" aria-label="More lives">+</button>
+            <button class="stone-btn stone-sq admin-only" data-lives="1" data-team="miner2" aria-label="More lives">+</button>
           </div>
         </div>
       </div>
       <div class="pool team-assassin">
+        <div class="card-window"></div>
+        <img class="card-frame" src="background/lobby-frame-assassin.png" alt="" />
         <h2>Assassin</h2>
-        <div class="slot" data-slot="assassin"></div>
+        <div class="slot slot-tall" data-slot="assassin" style="--por:url(/background/lobby-por-assassin.png)"></div>
       </div>
-    </div>
-    <div id="admin-lobby" class="admin-lobby hidden">
-      <button id="btn-start" class="btn btn-primary btn-lg" data-admin="start">Start game</button>
+      <div id="admin-lobby" class="admin-lobby hidden">
+        <button id="btn-start" class="start-btn" data-admin="start"><span>Start game</span></button>
+      </div>
     </div>
   </section>
 
@@ -98,6 +102,14 @@
       <div class="finish-actions" id="finish-actions"></div>
     </div>
     <canvas id="confetti"></canvas>
+  </div>
+
+  <div id="overlay-dice" class="overlay overlay-dice hidden">
+    <div class="dice-inner">
+      <div class="dice-who" id="dice-who"></div>
+      <div class="dice-face" id="dice-face">?</div>
+      <div class="dice-result" id="dice-result"></div>
+    </div>
   </div>
 
   <div id="toasts"></div>

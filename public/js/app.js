@@ -61,7 +61,7 @@
   });
 
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-action],[data-admin],[data-join],[data-kick],[data-lives],[data-move]');
+    const t = e.target.closest('[data-action],[data-admin],[data-join],[data-kick],[data-lives],[data-move],[data-ability],[data-freeze]');
     if (!t || t.disabled) return;
     if (t.dataset.action === 'logout') send('logout');
     if (t.dataset.action === 'leave') send('leave');
@@ -70,6 +70,9 @@
     if (t.dataset.lives) admin('setLives', { team: t.dataset.team, value: (S?.livesSetting?.[t.dataset.team] || 3) + Number(t.dataset.lives) });
     if (t.dataset.admin) admin(t.dataset.admin, { team: t.dataset.team, winner: t.dataset.winner });
     if (t.dataset.move) doMove(t.dataset.move);
+    if (t.dataset.ability) pickAbility(t.dataset.ability);
+    if (t.dataset.freeze) useAbility('freeze', { target: t.dataset.freeze });
+    if (t.dataset.action === 'cancel-ability') { abilityMode = null; render(); }
   });
 
   // ---------- screens ----------
@@ -92,7 +95,7 @@
   const SLOT_LABEL = { miner: 'Miner', navigator: 'Navigator', assassin: 'Assassin' };
   function renderLobby() {
     const me = S.me;
-    $('#lobby-me').innerHTML = `${esc(me.name)}${me.isAdmin ? ' · <b style="color:var(--accent)">ADMIN</b>' : ''}`;
+    $('#lobby-me').innerHTML = `${esc(me.name)}${me.isAdmin ? ' · <b>ADMIN</b>' : ''}`;
     const filled = Object.values(S.lobby).filter(Boolean).length;
     $('#lobby-status').textContent = S.phase !== 'lobby'
       ? 'A game is in progress. Wait for the next round.'
@@ -107,10 +110,12 @@
       el.classList.toggle('filled', !!p);
       el.classList.toggle('mine', !!p?.you);
       let right = '';
-      if (!p && !me.isAdmin && S.phase === 'lobby') right = `<button class="btn btn-sm" data-join="${id}">Join</button>`;
-      if (p?.you && S.phase === 'lobby') right = `<button class="btn btn-ghost btn-sm" data-action="leave">Leave</button>`;
-      if (p && me.isAdmin && S.phase === 'lobby') right = `<button class="btn btn-danger btn-sm" data-kick="${id}">Kick</button>`;
-      el.innerHTML = `<div><div class="slot-role">${role}</div><div class="slot-name">${p ? `<span class="dot ${p.online ? 'on' : ''}"></span>${esc(p.name)}${p.you ? ' (you)' : ''}` : '<span class="muted">Empty</span>'}</div></div>${right}`;
+      if (!p && !me.isAdmin && S.phase === 'lobby') right = `<button class="stone-btn" data-join="${id}">Join</button>`;
+      if (p?.you && S.phase === 'lobby') right = `<button class="stone-btn" data-action="leave">Leave</button>`;
+      if (p && me.isAdmin && S.phase === 'lobby') right = `<button class="stone-btn danger" data-kick="${id}">Kick</button>`;
+      el.innerHTML = `<div class="slot-role">${role}</div>
+        <div class="slot-name">${p ? `<span class="dot ${p.online ? 'on' : ''}"></span><span class="n">${esc(p.name)}${p.you ? ' (you)' : ''}</span>` : 'Empty'}</div>
+        ${right ? `<div class="slot-act">${right}</div>` : ''}`;
     });
 
     $$('[data-lives-for]').forEach((el) => { el.textContent = S.livesSetting[el.dataset.livesFor]; });
@@ -124,7 +129,8 @@
   // ---------- board and battle images ----------
   // Each image is optional: once it loads, <html> gets "img-<name>" and the CSS swaps it in
   [
-    ...['tile', 'wall', 'chest-bronze', 'chest-silver', 'chest-gold', 'vault', 'pawn-miner1', 'pawn-miner2', 'pawn-assassin'].map((n) => `tiles/${n}.png`),
+    ...['floor2', 'floor3', 'wall-new'].map((n) => `tiles/${n}.jpg`),
+    ...['chest-bronze', 'chest-silver', 'chest-gold', 'vault', 'miner1-new', 'miner2-new', 'assassin-new'].map((n) => `tiles/${n}.png`),
     'background/battle-begin-background.jpeg',
     'background/battle-begin-text.png',
   ].forEach((src) => {
@@ -142,8 +148,20 @@
         <div class="board"><div class="pawn-layer"></div></div>
       </div>`;
     const boardEl = $('.board', host), layer = $('.pawn-layer', host);
-    let mazeId = null, n = 0;
+    let mazeId = null, n = 0, onPick = null;
     const cells = [];
+    // floor variant per cell: stable for a maze, so every screen shows the same floor
+    const floorVariant = (id, i) => {
+      let h = 2166136261;
+      for (const ch of id + ':' + i) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+      return (h >>> 0) % 4 === 0 ? ' f3' : '';
+    };
+    boardEl.addEventListener('click', (e) => {
+      const c = e.target.closest('.cell');
+      if (!onPick || !c || c.classList.contains('wall')) return;
+      const i = cells.indexOf(c);
+      onPick(i % n, Math.floor(i / n));
+    });
     const pawns = {};
     const items = new Map();
 
@@ -157,7 +175,7 @@
       boardEl.style.gridTemplateRows = `repeat(${n}, 1fr)`;
       for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
         const c = document.createElement('div');
-        c.className = 'cell' + (b.walls[y][x] ? ' wall' : '');
+        c.className = 'cell' + (b.walls[y][x] ? ' wall' : floorVariant(b.id, y * n + x));
         boardEl.insertBefore(c, layer);
         cells.push(c);
       }
@@ -183,6 +201,7 @@
       if (b.id !== mazeId) build(b);
       const keep = new Set();
       setItem('vault', b.vault.x, b.vault.y, 'vault', '◆'); keep.add('vault');
+      items.get('vault').classList.toggle('locked', !!b.vaultLocked);
       for (const c of b.chests) {
         const key = 'c' + c.id;
         setItem(key, c.x, c.y, 'chest-' + c.tier, c.tier[0].toUpperCase());
@@ -226,7 +245,8 @@
         if (a.x === c.x && a.y === c.y) { pawns[keys[i]]?.classList.add('shift-a'); pawns[keys[j]]?.classList.add('shift-b'); }
       }
     }
-    return { update, el: boardEl, shake() { boardEl.classList.remove('shake'); void boardEl.offsetWidth; boardEl.classList.add('shake'); } };
+    function setPicking(fn) { onPick = fn; boardEl.classList.toggle('picking', !!fn); }
+    return { update, setPicking, el: boardEl, shake() { boardEl.classList.remove('shake'); void boardEl.offsetWidth; boardEl.classList.add('shake'); } };
   }
 
   // ---------- game screen ----------
@@ -266,6 +286,7 @@
           <div class="side">
             <div class="panel" id="memo-panel"><h3>Memorize phase</h3><div style="display:flex;align-items:center;gap:16px">${ringHTML}<button class="btn" data-admin="skipMemorize">Skip</button></div></div>
             <div class="panel"><h3>Scoreboard</h3><div id="scoreboard"></div></div>
+            <div class="panel"><h3>Assassin abilities</h3><div id="abilities"></div></div>
             <div class="panel"><h3>Controls</h3><div class="admin-actions">
               <button class="btn btn-sm" data-admin="skipTurn">Skip turn</button>
               <button class="btn btn-sm" data-admin="start">New maze (restart)</button>
@@ -281,6 +302,7 @@
           <div class="turn-banner" id="turn-banner"></div>
           <div id="board-host"></div>
           ${legendHTML}
+          <div class="panel abilities-panel"><h3>Abilities</h3><div id="abilities"></div></div>
           ${dpadHTML}
           <div class="panel"><h3>Targets</h3><div id="scoreboard"></div></div>
         </div>`;
@@ -331,7 +353,7 @@
         : isAdmin && d.eliminated && ['playing', 'memorize'].includes(S.phase)
           ? `<div class="score-btns"><button class="btn btn-sm" data-admin="lifeUp" data-team="${t}">Revive +♥</button></div>` : '';
       return `<div class="score-row team-${t} ${d.eliminated ? 'out' : ''}">
-        <div class="name">${esc(S.teamNames[t])}${d.eliminated ? ' · OUT' : ''}</div>
+        <div class="name">${esc(S.teamNames[t])}${d.eliminated ? ' · OUT' : ''}${d.frozen && !d.eliminated ? ' <span class="tag-frozen">Suffocating</span>' : ''}</div>
         <div class="pts">${d.points.toLocaleString()}</div>
         <div class="meta"><span class="hearts">${hearts(d.lives)}</span><span>B${d.chests.bronze} S${d.chests.silver} G${d.chests.gold}</span></div>
         ${btns ? `<div class="meta">${btns}</div>` : ''}
@@ -376,6 +398,8 @@
       tb.classList.toggle('yours', mine);
       tb.textContent = S.phase === 'memorize'
         ? (me.role === 'navigator' ? 'Memorize the maze!' : 'Navigators are memorizing the maze…')
+        : S.phase === 'playing' && me.role !== 'assassin' && S.teams?.[myTeam]?.frozen && !mine
+          ? 'SUFFOCATING: your team loses its next turn'
         : S.phase === 'playing' && me.role === 'assassin' && S.assassinCooldown > 0
           ? `You are down! Respawning after ${S.assassinCooldown} skipped turn${S.assassinCooldown > 1 ? 's' : ''}`
         : S.phase === 'playing'
@@ -402,6 +426,7 @@
     // dpad
     const canMove = S.phase === 'playing' && S.turn === me.team && (me.role === 'navigator' || me.role === 'assassin') && !S.teams?.[me.team]?.eliminated;
     $$('.dpad button').forEach((b) => (b.disabled = !canMove || moving));
+    renderAbilities(me);
 
     // admin extras
     if (me.isAdmin) {
@@ -425,13 +450,108 @@
     for (const e of evs) {
       if (e.seq <= lastSeq) continue;
       if (e.kind === 'chest' && (me.isAdmin || e.team === me.team)) window.Music?.playChest(e.tier);
+      if (e.kind === 'dice') showDice(e);
+      if (e.kind === 'lock' && !me.isAdmin) toast(e.text, 'lock', 4000);
+      if (e.kind === 'freeze' && !me.isAdmin && (e.team === me.team || me.role === 'assassin')) { toast(e.text, 'freeze', 3500); if (e.team === me.team) navigator.vibrate?.(300); }
       if (me.isAdmin) { if (e.kind === 'blocked') board?.shake(); continue; }
       if (e.kind === 'blocked' && e.team === me.team) { toast('Blocked! You hit a wall. Turn lost.', 'blocked'); board?.shake(); navigator.vibrate?.(200); }
       else if (e.kind === 'chest' && (e.team === me.team || me.role === 'assassin')) toast(e.text, 'chest');
       else if (e.kind === 'turn' && S.turn === me.team && S.phase === 'playing' && me.role !== 'miner') navigator.vibrate?.(60);
-      else if ((e.kind === 'eliminated' || e.kind === 'battle') && (e.team === me.team || me.role === 'assassin') && S.phase !== 'battle') toast(e.text, 'info', 3500);
+      else if ((e.kind === 'eliminated' || e.kind === 'battle') && (e.team === me.team || e.also === me.team || me.role === 'assassin') && S.phase !== 'battle') toast(e.text, 'info', 3500);
     }
     lastSeq = maxSeq;
+  }
+
+  // ---------- assassin abilities ----------
+  let abilityMode = null; // null | 'teleport' | 'freeze' | 'lock' (lock = waiting for a confirm tap)
+  let lockConfirmTimer = null;
+
+  function abilityReady(kind) {
+    const ab = S?.abilities;
+    if (!ab || S.me.role !== 'assassin' || moving) return false;
+    if (S.phase !== 'playing' || S.turn !== 'assassin' || S.assassinCooldown > 0) return false;
+    return kind === 'lock' ? !ab.lock.used : ab[kind].cd === 0;
+  }
+
+  function pickAbility(kind) {
+    if (!abilityReady(kind)) return;
+    if (kind === 'lock') {
+      if (abilityMode === 'lock') { clearTimeout(lockConfirmTimer); abilityMode = null; useAbility('lock'); return; }
+      abilityMode = 'lock';
+      clearTimeout(lockConfirmTimer);
+      lockConfirmTimer = setTimeout(() => { if (abilityMode === 'lock') { abilityMode = null; render(); } }, 3000);
+    } else abilityMode = abilityMode === kind ? null : kind;
+    render();
+  }
+
+  function useAbility(kind, extra = {}) {
+    abilityMode = null;
+    moving = true;
+    render();
+    send('ability', { kind, ...extra }).then((res) => { if (res.error) { moving = false; render(); } });
+  }
+
+  function renderAbilities(me) {
+    const host = $('#abilities');
+    if (!host || !S.abilities) return;
+    const ab = S.abilities;
+    if (me.isAdmin) {
+      const cd = (a) => (a.cd > 0 ? `${a.cd} turn${a.cd > 1 ? 's' : ''}` : 'ready');
+      host.innerHTML = `<div class="ab-status">
+        <div><b>${esc(ab.lock.name)}</b><span>${ab.lock.used ? 'used · vault sealed' : 'ready'}</span></div>
+        <div><b>${esc(ab.teleport.name)}</b><span>${cd(ab.teleport)}</span></div>
+        <div><b>${esc(ab.freeze.name)}</b><span>${cd(ab.freeze)}</span></div></div>`;
+      return;
+    }
+    if (abilityMode && !abilityReady(abilityMode)) abilityMode = null;
+    const badge = (kind) => kind === 'lock'
+      ? (ab.lock.used ? 'USED' : '1 use')
+      : (ab[kind].cd > 0 ? `${ab[kind].cd} turn${ab[kind].cd > 1 ? 's' : ''}` : 'Ready');
+    const card = (kind, icon, desc) => `
+      <button class="ability ab-${kind} ${abilityMode === kind ? 'armed' : ''}" data-ability="${kind}" ${abilityReady(kind) ? '' : 'disabled'}>
+        <span class="ab-icon">${icon}</span>
+        <span class="ab-name">${esc(abilityMode === 'lock' && kind === 'lock' ? 'Tap again to seal' : ab[kind].name)}</span>
+        <span class="ab-badge">${badge(kind)}</span>
+        <span class="ab-desc">${desc}</span>
+      </button>`;
+    let hint = '';
+    if (abilityMode === 'teleport') hint = `<div class="ab-hint">Tap any open tile on the map to step there. <button class="btn btn-ghost btn-sm" data-action="cancel-ability">Cancel</button></div>`;
+    if (abilityMode === 'freeze') {
+      const targets = ['miner1', 'miner2'].filter((t) => S.teams[t] && !S.teams[t].eliminated && !S.teams[t].frozen);
+      hint = `<div class="ab-hint">Who suffocates? ${targets.map((t) => `<button class="btn btn-sm team-${t} ab-target" data-freeze="${t}">${esc(S.teamNames[t])}</button>`).join('')}
+        <button class="btn btn-ghost btn-sm" data-action="cancel-ability">Cancel</button></div>`;
+    }
+    host.innerHTML = `<div class="ability-grid">
+        ${card('lock', '🔒', `Seal the vault. Miners must roll a ${ab.lock.winRoll} to win, or go back ${ab.lock.pushBack} moves.`)}
+        ${card('teleport', '✦', `Step to any open tile. ${ab.teleport.max}-turn cooldown.`)}
+        ${card('freeze', '❄', `A miner team loses its next turn. ${ab.freeze.max}-turn cooldown.`)}
+      </div>${hint}<div class="muted small">Using an ability takes your whole turn.</div>`;
+    board?.setPicking(abilityMode === 'teleport' ? (x, y) => useAbility('teleport', { x, y }) : null);
+  }
+
+  // ---------- dice (Cursed Seal) ----------
+  let diceTimer = null;
+  function showDice(e) {
+    const ov = $('#overlay-dice');
+    const face = $('#dice-face');
+    ov.style.setProperty('--team', `var(--${e.team})`);
+    $('#dice-who').textContent = `${S.teamNames[e.team]} tries the seal…`;
+    $('#dice-result').textContent = '';
+    $('#dice-result').className = 'dice-result';
+    ov.classList.remove('hidden');
+    face.classList.add('rolling');
+    clearTimeout(diceTimer);
+    let k = 0;
+    const spin = setInterval(() => { face.textContent = 1 + ((Math.random() * 6) | 0); if (++k > 10) clearInterval(spin); }, 90);
+    diceTimer = setTimeout(() => {
+      clearInterval(spin);
+      face.classList.remove('rolling');
+      face.textContent = e.roll;
+      const r = $('#dice-result');
+      r.textContent = e.ok ? 'THE SEAL BREAKS!' : 'The seal holds. Pushed back.';
+      r.classList.add(e.ok ? 'ok' : 'fail');
+      diceTimer = setTimeout(() => ov.classList.add('hidden'), 2600);
+    }, 1100);
   }
 
   // ---------- overlays ----------
@@ -444,17 +564,18 @@
     if (S.phase === 'battle' && S.battle) {
       const wasHidden = ob.classList.contains('hidden');
       ob.classList.remove('hidden');
-      const m = S.battle.miner;
-      $('#battle-vs').innerHTML = `<span style="color:var(--${m})">${esc(S.teamNames[m])}</span> <span class="muted">vs</span> <span style="color:var(--assassin)">Assassin</span>`;
+      const [a, b] = S.battle.sides;
+      const nm = (t) => S.teamNames[t];
+      $('#battle-vs').innerHTML = `<span style="color:var(--${a})">${esc(nm(a))}</span> <span class="muted">vs</span> <span style="color:var(--${b})">${esc(nm(b))}</span>`;
       const res = S.battle.result;
-      $('#battle-msg').textContent = res
-        ? (res === 'miner' ? `${S.teamNames[m]} wins! The assassin is down and skips its next turn.` : `The Assassin wins! ${S.teamNames[m]} loses a life.`)
-        : 'Battle is being played offline… waiting for the admin.';
+      const loser = res && (res === a ? b : a);
+      $('#battle-msg').textContent = !res ? 'Battle is being played offline… waiting for the admin.'
+        : loser === 'assassin' ? `${nm(res)} wins! The assassin is down and skips its next turn.`
+        : `${res === 'assassin' ? 'The Assassin' : nm(res)} wins! ${nm(loser)} loses a life.`;
       $('#battle-actions').innerHTML = me.isAdmin
         ? res
           ? `<button class="btn btn-primary btn-lg" data-admin="continue">Continue game</button>`
-          : `<button class="btn btn-lg" style="border-color:var(--${m});color:var(--${m})" data-admin="resolveBattle" data-winner="miner">${esc(S.teamNames[m])} wins</button>
-             <button class="btn btn-lg" style="border-color:var(--assassin);color:var(--assassin)" data-admin="resolveBattle" data-winner="assassin">Assassin wins</button>`
+          : [a, b].map((t) => `<button class="btn btn-lg" style="border-color:var(--${t});color:var(--${t})" data-admin="resolveBattle" data-winner="${t}">${esc(nm(t))} wins</button>`).join('')
         : '';
       if (wasHidden) navigator.vibrate?.([200, 100, 200]);
     } else ob.classList.add('hidden');
