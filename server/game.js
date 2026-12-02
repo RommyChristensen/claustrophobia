@@ -7,6 +7,8 @@ const ORDER = ['miner1', 'miner2', 'assassin'];
 const SLOT_IDS = ['miner1.miner', 'miner1.navigator', 'miner2.miner', 'miner2.navigator', 'assassin'];
 const TEAM_NAMES = { miner1: 'Miner Team 1', miner2: 'Miner Team 2', assassin: 'Assassin' };
 const AB = C.ABILITIES;
+const BADGES = C.BADGES;
+const BADGE_KEYS = Object.keys(BADGES);
 const HISTORY_MAX = 10; // miner positions remembered for the Cursed Seal push-back
 
 class Game {
@@ -75,6 +77,8 @@ class Game {
   // ---------- game lifecycle ----------
   resetToLobby(silent) {
     clearTimeout(this.memoTimer);
+    this.clearDecoderTimers();
+    this.knockback = null;
     this.phase = 'lobby';
     this.maze = null;
     this.teams = null;
@@ -90,11 +94,13 @@ class Game {
     if (this.phase !== 'lobby' && this.phase !== 'finished') this.fail('Game already running');
     if (SLOT_IDS.some((s) => !this.slots[s])) this.fail('All 5 slots must be filled');
     clearTimeout(this.memoTimer);
+    this.clearDecoderTimers();
+    this.knockback = null;
     this.maze = generateMaze();
     const sp = this.maze.spawns;
     this.teams = {
-      miner1: { pos: { ...sp.miner1 }, spawn: sp.miner1, lives: this.livesSetting.miner1, points: 0, chests: { bronze: 0, silver: 0, gold: 0 }, eliminated: false, frozen: false, history: [] },
-      miner2: { pos: { ...sp.miner2 }, spawn: sp.miner2, lives: this.livesSetting.miner2, points: 0, chests: { bronze: 0, silver: 0, gold: 0 }, eliminated: false, frozen: false, history: [] },
+      miner1: this.newMinerTeam(sp.miner1, this.livesSetting.miner1),
+      miner2: this.newMinerTeam(sp.miner2, this.livesSetting.miner2),
       assassin: { pos: { ...sp.assassin }, spawn: sp.assassin, cooldown: 0 },
     };
     this.abilities = { lockUsed: false, teleport: 0, freeze: 0 }; // teleport/freeze = turns left on cooldown
@@ -108,6 +114,21 @@ class Game {
     this.memoTimer = setTimeout(() => this.endMemorize(), C.MEMORIZE_SECONDS * 1000);
     this.event(`Game started. Navigators: memorize the maze! (${C.MEMORIZE_SECONDS}s)`, 'info');
     this.changed();
+  }
+
+  newMinerTeam(spawn, lives) {
+    return {
+      pos: { ...spawn }, spawn, lives, points: 0, chests: { bronze: 0, silver: 0, gold: 0 }, eliminated: false, frozen: false, history: [],
+      // badges of the CURRENT miner (cleared when a life is lost: a new person steps in)
+      badges: [], cyberUsed: false, newMiner: false,
+      // team-wide badge state
+      decoderUsed: false, decoderUntil: 0, dashCd: 0, dash: false,
+    };
+  }
+
+  clearDecoderTimers() {
+    for (const t of this.decoderTimers || []) clearTimeout(t);
+    this.decoderTimers = [];
   }
 
   endMemorize() {
@@ -151,6 +172,7 @@ class Game {
       if (m.eliminated) return false;
       if (m.frozen) {
         m.frozen = false;
+        this.tickTeam(t); // a lost turn still counts down the Dash cooldown
         this.event(`${TEAM_NAMES[t]} is suffocating and loses this turn`, 'freeze', t);
         return false;
       }
@@ -220,8 +242,143 @@ class Game {
     t.history = [];
   }
 
+  // a life was lost: the next person plays with no badges until the admin sets theirs
+  newPerson(team) {
+    const t = this.teams[team];
+    t.badges = [];
+    t.cyberUsed = false;
+    t.newMiner = !t.eliminated;
+  }
+
+  has(team, badge) { return this.teams[team].badges.includes(badge); }
+
+  // ---------- badges ----------
+  setBadges(team, list) {
+    if (!MINERS.includes(team)) this.fail('Bad team');
+    if (!this.teams || this.phase === 'finished') this.fail('No game running');
+    if (!Array.isArray(list) || list.some((b) => !BADGE_KEYS.includes(b))) this.fail('Unknown badge');
+    const t = this.teams[team];
+    t.badges = BADGE_KEYS.filter((b) => list.includes(b));
+    t.newMiner = false;
+    this.event(`${TEAM_NAMES[team]}'s miner badges: ${t.badges.map((b) => BADGES[b].name).join(', ') || 'none'}`, 'badge', team);
+    this.changed();
+  }
+
+  // Picklock Master: gold +1x. Mathholic: every chest +0.2x. They add up (gold with both = 2.2x).
+  chestPoints(team, chest) {
+    let mult = 1;
+    if (chest.tier === 'gold' && this.has(team, 'picklock')) mult += BADGES.picklock.goldBonus;
+    if (this.has(team, 'mathholic')) mult += BADGES.mathholic.allBonus;
+    mult = Math.round(mult * 100) / 100;
+    return { points: Math.round(chest.points * mult), mult };
+  }
+
+  tickTeam(team) {
+    const t = this.teams[team];
+    if (t && t.dashCd > 0) t.dashCd--;
+  }
+
+  // ends a miner team's turn (the Dash cooldown starts if it dashed this turn)
+  endMinerTurn(team, dashed) {
+    const t = this.teams[team];
+    t.dash = false;
+    this.tickTeam(team);
+    if (dashed) t.dashCd = BADGES.efficiency.cooldown;
+    this.advanceTurn();
+    this.settle([team]);
+  }
+
+  navigatorTeam(token) {
+    const slot = this.slotOf(token);
+    return slot === 'miner1.navigator' ? 'miner1' : slot === 'miner2.navigator' ? 'miner2' : null;
+  }
+
+  useDecoder(token) {
+    const team = this.navigatorTeam(token);
+    if (!team) this.fail('Only navigators can use The Decoder');
+    if (!['playing', 'battle', 'knockback'].includes(this.phase)) this.fail('Not during this phase');
+    const t = this.teams[team];
+    if (t.eliminated) this.fail('Your team is out');
+    if (!this.has(team, 'decoder')) this.fail(`Your miner does not have ${BADGES.decoder.name}`);
+    if (t.decoderUsed) this.fail(`${BADGES.decoder.name} was already used this game`);
+    t.decoderUsed = true;
+    t.decoderUntil = Date.now() + BADGES.decoder.seconds * 1000;
+    this.decoderTimers.push(setTimeout(() => this.changed(), BADGES.decoder.seconds * 1000 + 50));
+    this.event(`${TEAM_NAMES[team]} used ${BADGES.decoder.name}: the navigator sees the maze for ${BADGES.decoder.seconds}s`, 'decoder', team);
+    this.changed();
+  }
+
+  dashStop(token) {
+    const team = this.navigatorTeam(token);
+    if (!team || this.phase !== 'playing' || this.currentTurn() !== team || !this.teams[team].dash) this.fail('No dash in progress');
+    this.event(`${TEAM_NAMES[team]} stopped the dash after 1 tile`, 'dash', team);
+    this.endMinerTurn(team, true);
+  }
+
+  // ---------- knock-back (Scrum Master / Cybersecurity): the admin moves the assassin ----------
+  knockbackTiles(from) {
+    const n = this.maze.size, dist = new Map([[from.y * n + from.x, 0]]), q = [from];
+    while (q.length) {
+      const c = q.shift(), d = dist.get(c.y * n + c.x);
+      if (d >= C.KNOCKBACK_STEPS) continue;
+      for (const [dx, dy] of Object.values(DIRS)) {
+        const x = c.x + dx, y = c.y + dy, k = y * n + x;
+        if (x < 0 || y < 0 || x >= n || y >= n || this.maze.walls[y][x] === 1 || dist.has(k)) continue;
+        dist.set(k, d + 1); q.push({ x, y });
+      }
+    }
+    const minerOn = (x, y) => MINERS.some((m) => !this.teams[m].eliminated && this.teams[m].pos.x === x && this.teams[m].pos.y === y);
+    // exactly KNOCKBACK_STEPS away if possible, otherwise the nearest valid tiles
+    for (let want = C.KNOCKBACK_STEPS; want >= 1; want--) {
+      const tiles = [...dist].filter(([, d]) => d === want).map(([k]) => ({ x: k % n, y: Math.floor(k / n) })).filter((p) => !minerOn(p.x, p.y));
+      if (tiles.length) return tiles;
+    }
+    return [];
+  }
+
+  startKnockback(from, reason, team) {
+    this.battle = null;
+    const tiles = this.knockbackTiles(from);
+    if (!tiles.length) {
+      const a = this.teams.assassin;
+      a.pos = { ...a.spawn };
+      this.event('No room to push the assassin back: it returns to its spawn', 'knockback');
+      this.phase = 'playing';
+      this.ensureValidTurn();
+      return this.settle(MINERS);
+    }
+    this.phase = 'knockback';
+    this.knockback = { from, tiles, reason, team };
+    this.event('The admin is pushing the assassin back…', 'knockback');
+    this.changed();
+  }
+
+  pickKnockback(x, y) {
+    if (this.phase !== 'knockback' || !this.knockback) this.fail('Nothing to push back');
+    if (!this.knockback.tiles.some((p) => p.x === x && p.y === y)) this.fail('Pick one of the highlighted tiles');
+    this.teams.assassin.pos = { x, y };
+    this.knockback = null;
+    this.event(`The assassin was pushed back to (${x},${y})`, 'knockback');
+    this.phase = 'playing';
+    this.ensureValidTurn();
+    this.settle(MINERS);
+  }
+
+  // Cybersecurity Project: the admin cancels a miner-vs-assassin battle for a miner holding the badge
+  useCyber() {
+    if (this.phase !== 'battle' || !this.battle || this.battle.result) this.fail('Only at the start of a battle');
+    const [m, other] = this.battle.sides;
+    if (other !== 'assassin') this.fail('Only against the assassin');
+    const t = this.teams[m];
+    if (!this.has(m, 'cyber')) this.fail(`${TEAM_NAMES[m]}'s miner does not have ${BADGES.cyber.name}`);
+    if (t.cyberUsed) this.fail(`${BADGES.cyber.name} was already used by this miner`);
+    t.cyberUsed = true;
+    this.event(`${TEAM_NAMES[m]} used ${BADGES.cyber.name}: the attack is ignored!`, 'cyber', m);
+    this.startKnockback({ ...t.pos }, 'cyber', m);
+  }
+
   // ---------- moves ----------
-  move(token, dir) {
+  move(token, dir, { dash = false } = {}) {
     if (this.phase !== 'playing') this.fail('You cannot move right now');
     const slot = this.slotOf(token);
     let team = null;
@@ -238,13 +395,25 @@ class Game {
     const nx = t.pos.x + d[0], ny = t.pos.y + d[1];
     const blocked = nx < 0 || ny < 0 || nx >= n || ny >= n || this.maze.walls[ny][nx] === 1;
 
+    // Efficiency Race Winner: step 2 of a dash, or starting one
+    const step2 = team !== 'assassin' && t.dash;
+    const dashing = team !== 'assassin' && !step2 && !!dash;
+    if (dashing) {
+      if (!this.has(team, 'efficiency')) this.fail(`Your miner does not have ${BADGES.efficiency.name}`);
+      if (t.dashCd > 0) this.fail(`Dash is on cooldown (${t.dashCd} turn${t.dashCd > 1 ? 's' : ''})`);
+    }
+
     if (team === 'assassin') this.tickAbilities();
 
     if (blocked) {
-      this.event(`${TEAM_NAMES[team]} hit a wall. Turn lost!`, 'blocked', team);
-      this.advanceTurn();
-      this.event(`${TEAM_NAMES[this.currentTurn()]}'s turn`, 'turn');
-      return this.changed();
+      if (team === 'assassin') {
+        this.event(`${TEAM_NAMES[team]} hit a wall. Turn lost!`, 'blocked', team);
+        this.advanceTurn();
+        this.event(`${TEAM_NAMES[this.currentTurn()]}'s turn`, 'turn');
+        return this.changed();
+      }
+      this.event(step2 ? `${TEAM_NAMES[team]} hit a wall on the 2nd dash step and stops` : `${TEAM_NAMES[team]} hit a wall. Turn lost!`, 'blocked', team);
+      return this.endMinerTurn(team, dashing || step2);
     }
 
     if (team !== 'assassin') {
@@ -254,18 +423,31 @@ class Game {
     t.pos = { x: nx, y: ny };
     this.event(`${TEAM_NAMES[team]} moved ${dir}`, 'move', team);
 
-    if (team !== 'assassin') {
-      const chest = this.maze.chests.find((c) => !c.collected && c.x === nx && c.y === ny);
-      if (chest) {
-        chest.collected = true;
-        t.points += chest.points;
-        t.chests[chest.tier]++;
-        this.event(`${TEAM_NAMES[team]} found a ${chest.tier} chest! +${chest.points}`, 'chest', team, { tier: chest.tier });
-      }
+    if (team === 'assassin') {
+      this.advanceTurn();
+      return this.settle([]);
     }
 
-    this.advanceTurn();
-    this.settle(team === 'assassin' ? [] : [team]);
+    const chest = this.maze.chests.find((c) => !c.collected && c.x === nx && c.y === ny);
+    if (chest) {
+      chest.collected = true;
+      const { points, mult } = this.chestPoints(team, chest);
+      t.points += points;
+      t.chests[chest.tier]++;
+      this.event(`${TEAM_NAMES[team]} found a ${chest.tier} chest! +${points}${mult !== 1 ? ` (${mult}x badge bonus)` : ''}`, 'chest', team, { tier: chest.tier });
+    }
+
+    // dash step 1: keep the turn for a 2nd step unless a chest, a battle or the vault stops it
+    if (dashing) {
+      if (chest || this.collisions() || this.onVault(team)) {
+        this.event(`${TEAM_NAMES[team]}'s dash stops on the 1st tile`, 'dash', team);
+      } else {
+        t.dash = true;
+        this.event(`${TEAM_NAMES[team]} dashes: 1 more step`, 'dash', team);
+        return this.changed();
+      }
+    }
+    this.endMinerTurn(team, dashing || step2);
   }
 
   // ---------- assassin abilities (each one replaces the assassin's move) ----------
@@ -344,9 +526,15 @@ class Game {
     } else {
       const mt = this.teams[loser];
       mt.lives = Math.max(0, mt.lives - 1);
-      this.respawnMiner(loser);
-      if (mt.lives === 0) {
-        mt.eliminated = true;
+      // Scrum Master: the next miner starts on this tile (the admin then pushes the assassin back)
+      const scrum = winner === 'assassin' && mt.lives > 0 && this.has(loser, 'scrum');
+      if (scrum) { mt.history = []; this.battle.scrum = { team: loser, tile: { ...mt.pos } }; }
+      else this.respawnMiner(loser);
+      if (mt.lives === 0) mt.eliminated = true;
+      this.newPerson(loser);
+      if (scrum) {
+        this.event(`Assassin won. ${BADGES.scrum.name}: ${TEAM_NAMES[loser]}'s next miner starts right here (${mt.lives} left)`, 'scrum', loser);
+      } else if (mt.lives === 0) {
         this.event(`${TEAM_NAMES[loser]} has been ELIMINATED by ${TEAM_NAMES[winner]}`, 'eliminated', loser, { also: winner });
       } else {
         this.event(`${TEAM_NAMES[winner]} won. ${TEAM_NAMES[loser]} loses a life and respawns (${mt.lives} left)`, 'battle', loser, { also: winner });
@@ -358,9 +546,10 @@ class Game {
 
   continueGame() {
     if (this.phase !== 'battle' || !this.battle?.result) this.fail('Resolve the battle first');
-    const sides = this.battle.sides;
+    const { sides, scrum } = this.battle;
     this.battle = null;
     if (this.checkAssassinWin()) return;
+    if (scrum) return this.startKnockback(scrum.tile, 'scrum', scrum.team);
     this.phase = 'playing';
     this.ensureValidTurn();
     this.settle(sides.filter((s) => s !== 'assassin'));
@@ -392,12 +581,14 @@ class Game {
     const t = this.teams[team];
     if (t.eliminated && delta < 0) return;
     t.lives = Math.max(0, t.lives + delta);
+    if (delta < 0) { t.dash = false; if (t.lives === 0) t.eliminated = true; this.newPerson(team); }
     if (t.lives === 0) {
       t.eliminated = true;
       this.event(`Admin eliminated a life: ${TEAM_NAMES[team]} is ELIMINATED`, 'eliminated', team);
     } else if (t.eliminated && t.lives > 0) {
       t.eliminated = false;
       t.frozen = false;
+      this.newPerson(team);
       this.respawnMiner(team);
       this.event(`${TEAM_NAMES[team]} is back in the game (${t.lives} lives)`, 'info', team);
     } else {
@@ -416,6 +607,7 @@ class Game {
     const t = this.teams[team];
     t.lives = 0;
     t.eliminated = true;
+    t.dash = false;
     this.event(`Admin ELIMINATED ${TEAM_NAMES[team]}`, 'eliminated', team);
     if (this.checkAssassinWin()) return;
     this.ensureValidTurn();
@@ -427,7 +619,14 @@ class Game {
   skipTurn() {
     if (this.phase !== 'playing') this.fail('Only during play');
     this.event(`Admin skipped ${TEAM_NAMES[this.currentTurn()]}'s turn`, 'info');
-    if (this.currentTurn() === 'assassin') this.tickAbilities();
+    const cur = this.currentTurn();
+    if (cur === 'assassin') this.tickAbilities();
+    else {
+      const m = this.teams[cur], dashed = m.dash;
+      m.dash = false;
+      this.tickTeam(cur);
+      if (dashed) m.dashCd = BADGES.efficiency.cooldown;
+    }
     this.advanceTurn();
     this.afterTurnChange();
   }
@@ -451,7 +650,11 @@ class Game {
 
   teamSummary(team) {
     const t = this.teams[team];
-    return { lives: t.lives, points: t.points, chests: t.chests, eliminated: t.eliminated, frozen: t.frozen };
+    return {
+      lives: t.lives, points: t.points, chests: t.chests, eliminated: t.eliminated, frozen: t.frozen,
+      badges: t.badges, cyberUsed: t.cyberUsed, newMiner: t.newMiner,
+      decoderUsed: t.decoderUsed, dashCd: t.dashCd, dash: t.dash,
+    };
   }
 
   viewFor(token) {
@@ -469,16 +672,18 @@ class Game {
         return [s, tk ? { name: this.players[tk]?.name || '?', online: !!this.online[tk], you: tk === token } : null];
       })),
       livesSetting: { ...this.livesSetting },
-      config: { gridSize: C.GRID_SIZE, memorizeSeconds: C.MEMORIZE_SECONDS, multiplier: C.VAULT_MULTIPLIER },
+      config: { gridSize: C.GRID_SIZE, memorizeSeconds: C.MEMORIZE_SECONDS, multiplier: C.VAULT_MULTIPLIER, decoderSeconds: BADGES.decoder.seconds, dashCooldown: BADGES.efficiency.cooldown },
       teamNames: TEAM_NAMES,
+      badgeInfo: BADGE_KEYS.map((key) => ({ key, name: BADGES[key].name, kind: BADGES[key].kind })),
     };
     if (!p || this.phase === 'lobby') return view;
 
     view.turn = this.currentTurn();
     view.memorizeEndsAt = this.memorizeEndsAt;
     view.winner = this.winner;
-    view.battle = this.battle ? { sides: this.battle.sides, result: this.battle.result } : null;
+    view.battle = this.battle ? { sides: this.battle.sides, result: this.battle.result, scrum: !!this.battle.scrum } : null;
     view.vaultLocked = this.maze.vaultLocked;
+    view.knockback = this.knockback ? { reason: this.knockback.reason, team: this.knockback.team, tiles: role === 'admin' ? this.knockback.tiles : undefined } : null;
 
     if (role === 'admin' || role === 'assassin') {
       view.board = this.fullBoard();
@@ -493,11 +698,13 @@ class Game {
       };
     } else if (team && MINERS.includes(team)) {
       view.teams = { [team]: this.teamSummary(team) };
-      view.events = this.events.filter((e) => e.team === team || e.also === team || ['turn', 'win', 'lock', 'dice'].includes(e.kind)).slice(-20);
+      view.events = this.events.filter((e) => e.team === team || e.also === team || ['turn', 'win', 'lock', 'dice', 'knockback'].includes(e.kind)).slice(-20);
       if (role === 'navigator') {
         const a = this.teams.assassin.pos;
         view.assassinPos = a ? { x: a.x, y: a.y } : null; // null = off the board (respawn cooldown)
-        if (this.phase === 'memorize') {
+        const decoder = this.teams[team].decoderUntil > Date.now();
+        if (decoder) view.decoderEndsAt = this.teams[team].decoderUntil;
+        if (this.phase === 'memorize' || decoder) {
           const b = this.fullBoard();
           b.pawns = { [team]: b.pawns[team], assassin: b.pawns.assassin };
           view.board = b;

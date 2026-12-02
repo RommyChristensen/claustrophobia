@@ -64,10 +64,12 @@ io.on('connection', (socket) => {
   socket.on('logout', guard(socket, () => game.logout(t())));
   socket.on('join', guard(socket, ({ slot }) => game.join(t(), slot)));
   socket.on('leave', guard(socket, () => game.leave(t())));
-  socket.on('move', guard(socket, ({ dir }) => game.move(t(), dir)));
+  socket.on('move', guard(socket, ({ dir, dash }) => game.move(t(), dir, { dash: !!dash })));
+  socket.on('decoder', guard(socket, () => game.useDecoder(t())));
+  socket.on('dashStop', guard(socket, () => game.dashStop(t())));
   socket.on('ability', guard(socket, ({ kind, x, y, target }) => game.useAbility(t(), kind, { x, y, target })));
 
-  socket.on('admin', guard(socket, ({ action, team, slot, value, winner }) => {
+  socket.on('admin', guard(socket, ({ action, team, slot, value, winner, badges, x, y }) => {
     requireAdmin(socket);
     switch (action) {
       case 'start': return game.start();
@@ -80,6 +82,9 @@ io.on('connection', (socket) => {
       case 'lifeUp': return game.adjustLives(team, +1);
       case 'eliminate': return game.eliminate(team);
       case 'skipTurn': return game.skipTurn();
+      case 'setBadges': return game.setBadges(team, badges);
+      case 'useCyber': return game.useCyber();
+      case 'pickKnockback': return game.pickKnockback(x, y);
       case 'lobby': return game.resetToLobby();
       default: throw Object.assign(new Error('Unknown action'), { userFacing: true });
     }

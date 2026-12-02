@@ -61,7 +61,7 @@
   });
 
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-action],[data-admin],[data-join],[data-kick],[data-lives],[data-move],[data-ability],[data-freeze]');
+    const t = e.target.closest('[data-action],[data-admin],[data-join],[data-kick],[data-lives],[data-move],[data-ability],[data-freeze],[data-badge]');
     if (!t || t.disabled) return;
     if (t.dataset.action === 'logout') send('logout');
     if (t.dataset.action === 'leave') send('leave');
@@ -73,6 +73,10 @@
     if (t.dataset.ability) pickAbility(t.dataset.ability);
     if (t.dataset.freeze) useAbility('freeze', { target: t.dataset.freeze });
     if (t.dataset.action === 'cancel-ability') { abilityMode = null; render(); }
+    if (t.dataset.badge) toggleBadge(t.dataset.team, t.dataset.badge);
+    if (t.dataset.action === 'decoder') send('decoder');
+    if (t.dataset.action === 'dash') { dashArmed = !dashArmed; render(); }
+    if (t.dataset.action === 'dash-stop') send('dashStop');
   });
 
   // ---------- screens ----------
@@ -149,7 +153,7 @@
         <div class="board"><div class="pawn-layer"></div></div>
       </div>`;
     const boardEl = $('.board', host), layer = $('.pawn-layer', host);
-    let mazeId = null, n = 0, onPick = null;
+    let mazeId = null, n = 0, onPick = null, allowSet = null;
     const cells = [];
     // floor variant per cell: stable for a maze, so every screen shows the same floor
     const floorVariant = (id, i) => {
@@ -161,6 +165,7 @@
       const c = e.target.closest('.cell');
       if (!onPick || !c || c.classList.contains('wall')) return;
       const i = cells.indexOf(c);
+      if (allowSet && !allowSet.has(i)) return;
       onPick(i % n, Math.floor(i / n));
     });
     const pawns = {};
@@ -246,7 +251,14 @@
         if (a.x === c.x && a.y === c.y) { pawns[keys[i]]?.classList.add('shift-a'); pawns[keys[j]]?.classList.add('shift-b'); }
       }
     }
-    function setPicking(fn) { onPick = fn; boardEl.classList.toggle('picking', !!fn); }
+    // fn = called with (x, y); allowed = optional list of {x, y} that may be picked (highlighted)
+    function setPicking(fn, allowed) {
+      onPick = fn;
+      allowSet = fn && allowed ? new Set(allowed.map((p) => p.y * n + p.x)) : null;
+      boardEl.classList.toggle('picking', !!fn && !allowSet);
+      boardEl.classList.toggle('picking-some', !!allowSet);
+      cells.forEach((c, i) => c.classList.toggle('pick-ok', !!allowSet && allowSet.has(i)));
+    }
     return { update, setPicking, el: boardEl, shake() { boardEl.classList.remove('shake'); void boardEl.offsetWidth; boardEl.classList.add('shake'); } };
   }
 
@@ -285,6 +297,7 @@
         <div class="layout-admin">
           <div class="board-col"><div id="board-host"></div><div style="margin-top:10px">${legendHTML}</div></div>
           <div class="side">
+            <div class="panel kb-panel hidden" id="kb-panel"><h3>Push the assassin back</h3><div id="kb-text"></div></div>
             <div class="panel" id="memo-panel"><h3>Memorize phase</h3><div style="display:flex;align-items:center;gap:16px">${ringHTML}<button class="btn" data-admin="skipMemorize">Skip</button></div></div>
             <div class="panel"><h3>Scoreboard</h3><div id="scoreboard"></div></div>
             <div class="panel"><h3>Assassin abilities</h3><div id="abilities"></div></div>
@@ -313,7 +326,7 @@
         <div class="layout-player team-${team}">
           <div class="turn-banner" id="turn-banner"></div>
           <div class="memorize" id="memo-panel">
-            <div class="memorize-title">MEMORIZE THE MAZE</div>
+            <div class="memorize-title" id="memo-title">MEMORIZE THE MAZE</div>
             ${ringHTML}
             <div id="board-host" style="width:100%"></div>
             ${legendHTML}
@@ -323,6 +336,7 @@
             <div class="stat"><div class="v" id="st-points">0</div><div class="l">Points</div></div>
           </div>
           <div class="coords"><div class="l">Assassin location (x,y)</div><div class="v" id="assassin-xy">-,-</div></div>
+          <div class="panel badges-panel"><h3>Your miner's badges</h3><div id="my-badges"></div><div id="badge-actions"></div></div>
           ${dpadHTML}
         </div>`;
       board = createBoard($('#board-host'));
@@ -338,6 +352,7 @@
             <div class="stat"><div class="v" id="st-lives">-</div><div class="l">Lives</div></div>
             <div class="stat"><div class="v" id="st-points">0</div><div class="l">Points</div></div>
           </div>
+          <div class="panel badges-panel"><h3>Your badges</h3><div id="my-badges"></div></div>
         </div>`;
     }
   }
@@ -358,8 +373,60 @@
         <div class="pts">${d.points.toLocaleString()}</div>
         <div class="meta"><span class="hearts">${hearts(d.lives)}</span><span>B${d.chests.bronze} S${d.chests.silver} G${d.chests.gold}</span></div>
         ${btns ? `<div class="meta">${btns}</div>` : ''}
+        ${d.eliminated ? '' : isAdmin && S.phase !== 'finished' ? badgeEditor(t, d) : d.badges?.length ? `<div class="badge-row">${badgeChips(d)}</div>` : ''}
       </div>`;
     }).join('');
+  }
+
+  // ---------- badges ----------
+  const BADGE_ICON = { picklock: '🗝', mathholic: '🧮', scrum: '🔁', cyber: '🛡', decoder: '🗺', efficiency: '⚡' };
+  let dashArmed = false;
+  const badgeName = (k) => S.badgeInfo?.find((b) => b.key === k)?.name || k;
+  function badgeChips(d) {
+    return (d.badges || []).map((k) => `<span class="badge-chip" title="${esc(badgeName(k))}">${BADGE_ICON[k] || ''} ${esc(badgeName(k))}</span>`).join('');
+  }
+  function badgeStatus(d) {
+    const out = [];
+    if (d.badges.includes('cyber')) out.push(d.cyberUsed ? 'Cyber used' : 'Cyber ready');
+    if (d.badges.includes('decoder')) out.push(d.decoderUsed ? 'Decoder used' : 'Decoder ready');
+    if (d.badges.includes('efficiency')) out.push(d.dashCd > 0 ? `Dash ${d.dashCd} turn${d.dashCd > 1 ? 's' : ''}` : 'Dash ready');
+    return out.join(' · ');
+  }
+  function badgeEditor(team, d) {
+    const toggles = (S.badgeInfo || []).map((b) => `<button class="badge-toggle ${d.badges.includes(b.key) ? 'on' : ''}" data-badge="${b.key}" data-team="${team}" title="${esc(b.name)} (${b.kind})">${BADGE_ICON[b.key] || ''} ${esc(b.name)}</button>`).join('');
+    return `<div class="badge-edit">
+      <div class="badge-edit-head">${d.newMiner ? '<span class="tag-new">New miner: set badges</span>' : 'Current miner\'s badges'}<span class="muted">${badgeStatus(d)}</span></div>
+      <div class="badge-toggles">${toggles}</div></div>`;
+  }
+  function toggleBadge(team, key) {
+    const cur = S.teams?.[team]?.badges || [];
+    admin('setBadges', { team, badges: cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key] });
+  }
+  const decoderOn = () => S?.decoderEndsAt && S.decoderEndsAt > Date.now() + clockOffset;
+
+  function renderMyBadges(me) {
+    const d = S.teams?.[me.team];
+    const host = $('#my-badges');
+    if (!host || !d) return;
+    host.innerHTML = d.badges.length ? `<div class="badge-row">${badgeChips(d)}</div>` : '<div class="muted small">No badges. The admin sets them for the current miner.</div>';
+    const act = $('#badge-actions');
+    if (!act) return;
+    const myTurn = S.phase === 'playing' && S.turn === me.team && !d.eliminated;
+    if (!d.badges.includes('efficiency') || !myTurn || d.dashCd > 0) dashArmed = false;
+    let html = '';
+    if (d.badges.includes('decoder')) {
+      html += `<button class="btn badge-btn" data-action="decoder" ${d.decoderUsed || d.eliminated || !['playing', 'battle', 'knockback'].includes(S.phase) ? 'disabled' : ''}>
+        🗺 The Decoder <span>${d.decoderUsed ? 'used' : `see the map ${S.config.decoderSeconds}s · once per game`}</span></button>`;
+    }
+    if (d.badges.includes('efficiency')) {
+      if (d.dash) {
+        html += `<div class="dash-pending">⚡ Dash: pick the 2nd direction <button class="btn btn-sm" data-action="dash-stop">Stop here</button></div>`;
+      } else {
+        html += `<button class="btn badge-btn ${dashArmed ? 'armed' : ''}" data-action="dash" ${!myTurn || d.dashCd > 0 || moving ? 'disabled' : ''}>
+          ⚡ ${dashArmed ? 'Dash armed: pick a direction' : 'Dash 2 tiles'} <span>${d.dashCd > 0 ? `cooldown ${d.dashCd} turn${d.dashCd > 1 ? 's' : ''}` : `${S.config.dashCooldown}-turn cooldown`}</span></button>`;
+      }
+    }
+    act.innerHTML = html;
   }
 
   function renderGame() {
@@ -369,7 +436,7 @@
 
     const names = S.teamNames;
     $('#game-me').textContent = me.isAdmin ? 'ADMIN' : `${me.name} · ${names[me.team]} ${me.role !== 'assassin' ? '· ' + me.role : ''}`;
-    $('#turn-pill').textContent = S.phase === 'memorize' ? 'Memorize phase' : S.phase === 'playing' ? `Turn: ${names[S.turn]}` : S.phase === 'battle' ? 'Battle!' : S.phase === 'finished' ? 'Game over' : '';
+    $('#turn-pill').textContent = S.phase === 'memorize' ? 'Memorize phase' : S.phase === 'playing' ? `Turn: ${names[S.turn]}` : S.phase === 'battle' ? 'Battle!' : S.phase === 'knockback' ? 'Assassin pushed back' : S.phase === 'finished' ? 'Game over' : '';
     const pill = $('#turn-pill');
     pill.style.borderColor = S.phase === 'playing' ? `var(--${S.turn})` : '';
     pill.style.color = S.phase === 'playing' ? `var(--${S.turn})` : '';
@@ -382,11 +449,14 @@
     if (memo) {
       if (me.role === 'admin') memo.classList.toggle('hidden', S.phase !== 'memorize');
       if (me.role === 'navigator') {
-        if (S.phase === 'memorize') { memo.classList.remove('hidden'); board?.el.classList.remove('fade-out'); }
-        else if (!memo.classList.contains('hidden')) {
+        const mapOn = () => S.phase === 'memorize' || decoderOn();
+        if (mapOn()) {
+          memo.classList.remove('hidden'); board?.el.classList.remove('fade-out'); $('.ring', memo)?.classList.remove('hidden');
+          $('#memo-title').textContent = S.phase === 'memorize' ? 'MEMORIZE THE MAZE' : 'THE DECODER';
+        } else if (!memo.classList.contains('hidden')) {
           board?.el.classList.add('fade-out');
           $('.ring', memo)?.classList.add('hidden');
-          setTimeout(() => { if (S.phase !== 'memorize') memo.classList.add('hidden'); }, 900);
+          setTimeout(() => { if (!mapOn()) memo.classList.add('hidden'); }, 900);
         }
       }
     }
@@ -399,13 +469,15 @@
       tb.classList.toggle('yours', mine);
       tb.textContent = S.phase === 'memorize'
         ? (me.role === 'navigator' ? 'Memorize the maze!' : 'Navigators are memorizing the maze…')
+        : S.phase === 'playing' && mine && S.teams?.[myTeam]?.dash
+          ? (me.role === 'miner' ? 'YOUR TEAM IS DASHING' : 'DASH: ONE MORE STEP')
         : S.phase === 'playing' && me.role !== 'assassin' && S.teams?.[myTeam]?.frozen && !mine
           ? 'SUFFOCATING: your team loses its next turn'
         : S.phase === 'playing' && me.role === 'assassin' && S.assassinCooldown > 0
           ? `You are down! Respawning after ${S.assassinCooldown} skipped turn${S.assassinCooldown > 1 ? 's' : ''}`
         : S.phase === 'playing'
           ? (mine ?(me.role === 'miner' ? 'YOUR TEAM IS MOVING' : 'YOUR TURN') : `${names[S.turn]}'s turn`)
-          : S.phase === 'battle' ? 'BATTLE' : 'GAME OVER';
+          : S.phase === 'battle' ? 'BATTLE' : S.phase === 'knockback' ? 'The admin is pushing the assassin back…' : 'GAME OVER';
     }
 
     // stats
@@ -428,6 +500,15 @@
     const canMove = S.phase === 'playing' && S.turn === me.team && (me.role === 'navigator' || me.role === 'assassin') && !S.teams?.[me.team]?.eliminated;
     $$('.dpad button').forEach((b) => (b.disabled = !canMove || moving));
     renderAbilities(me);
+    renderMyBadges(me);
+
+    // knock-back: the admin clicks one of the highlighted tiles
+    if (me.isAdmin && board) {
+      const kb = S.phase === 'knockback' && S.knockback;
+      board.setPicking(kb ? (x, y) => admin('pickKnockback', { x, y }) : null, kb ? S.knockback.tiles : null);
+      $('#kb-panel')?.classList.toggle('hidden', !kb);
+      if (kb) $('#kb-text').innerHTML = `${S.knockback.reason === 'cyber' ? '🛡 Cybersecurity' : '🔁 Scrum Master'} (${esc(names[S.knockback.team])}): click a <b>highlighted tile</b> on the map to move the assassin there.`;
+    }
 
     // admin extras
     if (me.isAdmin) {
@@ -452,6 +533,8 @@
       if (e.seq <= lastSeq) continue;
       if (e.kind === 'chest' && (me.isAdmin || e.team === me.team)) window.Music?.playChest(e.tier);
       if (e.kind === 'dice') showDice(e);
+      if (['cyber', 'scrum', 'decoder', 'badge'].includes(e.kind) && !me.isAdmin && (e.team === me.team || (me.role === 'assassin' && e.kind !== 'badge'))) toast(e.text, 'badge', 3500);
+      if (e.kind === 'dash' && e.team === me.team && /stop/.test(e.text)) toast(e.text, 'badge');
       if (e.kind === 'lock' && !me.isAdmin) toast(e.text, 'lock', 4000);
       if (e.kind === 'freeze' && !me.isAdmin && (e.team === me.team || me.role === 'assassin')) { toast(e.text, 'freeze', 3500); if (e.team === me.team) navigator.vibrate?.(300); }
       if (me.isAdmin) { if (e.kind === 'blocked') board?.shake(); continue; }
@@ -573,11 +656,15 @@
       const loser = res && (res === a ? b : a);
       $('#battle-msg').textContent = !res ? 'Battle is being played offline… waiting for the admin.'
         : loser === 'assassin' ? `${nm(res)} wins! The assassin is down and skips its next turn.`
+        : S.battle.scrum ? `The Assassin wins! Scrum Master: ${nm(loser)}'s next miner starts on this tile. Continue, then push the assassin back.`
         : `${res === 'assassin' ? 'The Assassin' : nm(res)} wins! ${nm(loser)} loses a life.`;
+      const md = S.teams?.[a];
+      const cyber = me.isAdmin && !res && b === 'assassin' && md?.badges?.includes('cyber') && !md.cyberUsed;
       $('#battle-actions').innerHTML = me.isAdmin
         ? res
           ? `<button class="btn btn-primary btn-lg" data-admin="continue">Continue game</button>`
           : [a, b].map((t) => `<button class="btn btn-lg" style="border-color:var(--${t});color:var(--${t})" data-admin="resolveBattle" data-winner="${t}">${esc(nm(t))} wins</button>`).join('')
+            + (cyber ? `<button class="btn btn-lg btn-cyber" data-admin="useCyber">🛡 Use Cybersecurity (${esc(nm(a))})</button>` : '')
         : '';
       if (wasHidden) navigator.vibrate?.([200, 100, 200]);
     } else ob.classList.add('hidden');
@@ -604,9 +691,12 @@
 
   // ---------- memorize countdown ----------
   function tickCountdown() {
-    if (!S || S.phase !== 'memorize' || !S.memorizeEndsAt) return;
-    const total = S.config.memorizeSeconds * 1000;
-    const left = Math.max(0, S.memorizeEndsAt - (Date.now() + clockOffset));
+    if (!S) return;
+    const memo = S.phase === 'memorize' && S.memorizeEndsAt;
+    if (!memo && !decoderOn()) return;
+    const endsAt = memo ? S.memorizeEndsAt : S.decoderEndsAt;
+    const total = (memo ? S.config.memorizeSeconds : S.config.decoderSeconds) * 1000;
+    const left = Math.max(0, endsAt - (Date.now() + clockOffset));
     $$('.ring').forEach((r) => {
       $('.num', r).textContent = Math.ceil(left / 1000);
       $('.prog', r).style.strokeDashoffset = 226.2 * (1 - left / total);
@@ -623,7 +713,9 @@
     setTimeout(() => btn.classList.remove('pressed'), 150);
     moving = true;
     $$('.dpad button').forEach((b) => (b.disabled = true));
-    send('move', { dir }).then((res) => { if (res.error) { moving = false; render(); } });
+    const dash = dashArmed;
+    dashArmed = false;
+    send('move', { dir, dash }).then((res) => { if (res.error) { moving = false; render(); } });
   }
   const KEYMAP = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', w: 'up', s: 'down', a: 'left', d: 'right' };
   document.addEventListener('keydown', (e) => {
