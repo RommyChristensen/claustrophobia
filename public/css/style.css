@@ -476,10 +476,15 @@ body {
 .battle-actions, .finish-actions { display: flex; gap: 12px; justify-content: center; margin-top: 24px; flex-wrap: wrap; }
 
 /* battle screen images (public/background) */
-.img-battle-begin-background #overlay-battle {
+.img-battle-mva #overlay-battle {
   background: linear-gradient(rgba(5, 6, 10, .15), rgba(5, 6, 10, .15) 55%, rgba(5, 6, 10, .75)),
-    url(../background/battle-begin-background.jpeg) center / cover no-repeat, #05060a;
+    url(../background/battle-mva.jpg) center / cover no-repeat, #05060a;
   backdrop-filter: none;
+}
+/* miner vs miner battles */
+.img-battle-mvm #overlay-battle.mvm {
+  background: linear-gradient(rgba(5, 6, 10, .15), rgba(5, 6, 10, .15) 55%, rgba(5, 6, 10, .75)),
+    url(../background/battle-mvm.jpg) center / cover no-repeat, #05060a;
 }
 .img-battle-begin-text #overlay-battle .battle-title {
   width: min(560px, 86vw, 62vh); aspect-ratio: 770 / 615; margin: 0 auto; font-size: 0; text-shadow: none;
@@ -496,7 +501,8 @@ body {
 /* upright phones: show the whole artwork at the top and put the text under it */
 @media (orientation: portrait) {
   /* the artwork is 56vw tall; the text is centred in the space below it */
-  .img-battle-begin-background #overlay-battle { background: url(../background/battle-begin-background.jpeg) top center / 100% auto no-repeat, #05060a; padding-top: 56vw; overflow-y: auto; }
+  .img-battle-mva #overlay-battle { background: url(../background/battle-mva.jpg) top center / 100% auto no-repeat, #05060a; padding-top: 56vw; overflow-y: auto; }
+  .img-battle-mvm #overlay-battle.mvm { background: url(../background/battle-mvm.jpg) top center / 100% auto no-repeat, #05060a; }
   .img-battle-begin-text #overlay-battle .battle-title { width: min(560px, 76vw, 36vh); }
 }
 
