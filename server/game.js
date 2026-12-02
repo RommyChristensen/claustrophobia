@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const C = require('./config');
 const { generateMaze, DIRS } = require('./maze');
 
@@ -5,6 +6,8 @@ const MINERS = ['miner1', 'miner2'];
 const ORDER = ['miner1', 'miner2', 'assassin'];
 const SLOT_IDS = ['miner1.miner', 'miner1.navigator', 'miner2.miner', 'miner2.navigator', 'assassin'];
 const TEAM_NAMES = { miner1: 'Miner Team 1', miner2: 'Miner Team 2', assassin: 'Assassin' };
+const AB = C.ABILITIES;
+const HISTORY_MAX = 10; // miner positions remembered for the Cursed Seal push-back
 
 class Game {
   constructor(onChange) {
@@ -90,10 +93,12 @@ class Game {
     this.maze = generateMaze();
     const sp = this.maze.spawns;
     this.teams = {
-      miner1: { pos: { ...sp.miner1 }, spawn: sp.miner1, lives: this.livesSetting.miner1, points: 0, chests: { bronze: 0, silver: 0, gold: 0 }, eliminated: false },
-      miner2: { pos: { ...sp.miner2 }, spawn: sp.miner2, lives: this.livesSetting.miner2, points: 0, chests: { bronze: 0, silver: 0, gold: 0 }, eliminated: false },
+      miner1: { pos: { ...sp.miner1 }, spawn: sp.miner1, lives: this.livesSetting.miner1, points: 0, chests: { bronze: 0, silver: 0, gold: 0 }, eliminated: false, frozen: false, history: [] },
+      miner2: { pos: { ...sp.miner2 }, spawn: sp.miner2, lives: this.livesSetting.miner2, points: 0, chests: { bronze: 0, silver: 0, gold: 0 }, eliminated: false, frozen: false, history: [] },
       assassin: { pos: { ...sp.assassin }, spawn: sp.assassin, cooldown: 0 },
     };
+    this.abilities = { lockUsed: false, teleport: 0, freeze: 0 }; // teleport/freeze = turns left on cooldown
+    this.maze.vaultLocked = false;
     this.turnIndex = 0;
     this.battle = null;
     this.winner = null;
@@ -141,10 +146,20 @@ class Game {
 
   turnPlayable() {
     const t = ORDER[this.turnIndex];
-    if (t !== 'assassin') return !this.teams[t].eliminated;
+    if (t !== 'assassin') {
+      const m = this.teams[t];
+      if (m.eliminated) return false;
+      if (m.frozen) {
+        m.frozen = false;
+        this.event(`${TEAM_NAMES[t]} is suffocating and loses this turn`, 'freeze', t);
+        return false;
+      }
+      return true;
+    }
     const a = this.teams.assassin;
     if (a.cooldown <= 0) return true;
     a.cooldown--;
+    this.tickAbilities(); // a skipped assassin turn still counts down ability cooldowns
     if (a.cooldown === 0) {
       a.pos = { ...a.spawn };
       this.event('Assassin skipped its turn and has RESPAWNED', 'respawn', 'assassin');
@@ -160,10 +175,49 @@ class Game {
 
   // after any turn change outside a normal move: a respawned assassin may land on a miner
   afterTurnChange() {
-    const fights = this.collisions();
-    if (fights.length) return this.startBattle(fights);
+    this.settle([]);
+  }
+
+  // After anything moves: start a battle if pawns share a cell, then check miners standing on the
+  // vault (rolling the dice if it is sealed), then announce whose turn it is.
+  settle(miners) {
+    const fight = this.collisions();
+    if (fight) return this.startBattle(fight);
+    for (const m of miners) {
+      if (this.teams[m].eliminated || !this.onVault(m)) continue;
+      if (this.arriveVault(m)) return; // game over
+      return this.settle([]); // pushed back: the new cell may hold another pawn
+    }
     this.event(`${TEAM_NAMES[this.currentTurn()]}'s turn`, 'turn');
     this.changed();
+  }
+
+  // returns true if the miner won
+  arriveVault(team) {
+    if (!this.maze.vaultLocked) { this.finish(team); return true; }
+    const roll = crypto.randomInt(1, 7);
+    if (roll >= AB.lock.winRoll) {
+      this.event(`${TEAM_NAMES[team]} rolled a ${roll}! The seal breaks`, 'dice', team, { roll, ok: true });
+      this.finish(team);
+      return true;
+    }
+    const t = this.teams[team];
+    const n = Math.min(AB.lock.pushBack, t.history.length);
+    t.pos = n ? { ...t.history[t.history.length - n] } : { ...t.spawn };
+    t.history.length -= n;
+    this.event(`${TEAM_NAMES[team]} rolled a ${roll}. The seal holds: pushed back ${AB.lock.pushBack} moves`, 'dice', team, { roll, ok: false });
+    return false;
+  }
+
+  tickAbilities() {
+    if (this.abilities.teleport > 0) this.abilities.teleport--;
+    if (this.abilities.freeze > 0) this.abilities.freeze--;
+  }
+
+  respawnMiner(team) {
+    const t = this.teams[team];
+    t.pos = { ...t.spawn };
+    t.history = [];
   }
 
   // ---------- moves ----------
@@ -184,6 +238,8 @@ class Game {
     const nx = t.pos.x + d[0], ny = t.pos.y + d[1];
     const blocked = nx < 0 || ny < 0 || nx >= n || ny >= n || this.maze.walls[ny][nx] === 1;
 
+    if (team === 'assassin') this.tickAbilities();
+
     if (blocked) {
       this.event(`${TEAM_NAMES[team]} hit a wall. Turn lost!`, 'blocked', team);
       this.advanceTurn();
@@ -191,6 +247,10 @@ class Game {
       return this.changed();
     }
 
+    if (team !== 'assassin') {
+      t.history.push({ ...t.pos });
+      if (t.history.length > HISTORY_MAX) t.history.shift();
+    }
     t.pos = { x: nx, y: ny };
     this.event(`${TEAM_NAMES[team]} moved ${dir}`, 'move', team);
 
@@ -205,14 +265,46 @@ class Game {
     }
 
     this.advanceTurn();
+    this.settle(team === 'assassin' ? [] : [team]);
+  }
 
-    const fights = this.collisions();
-    if (fights.length) return this.startBattle(fights);
+  // ---------- assassin abilities (each one replaces the assassin's move) ----------
+  useAbility(token, kind, { x, y, target } = {}) {
+    if (this.phase !== 'playing') this.fail('You cannot use abilities right now');
+    if (this.slotOf(token) !== 'assassin') this.fail('Only the assassin has abilities');
+    if (this.currentTurn() !== 'assassin') this.fail('Not your turn');
+    const a = this.teams.assassin;
+    if (!a.pos) this.fail('You are down');
+    const ab = this.abilities;
 
-    if (team !== 'assassin' && this.onVault(team)) return this.finish(team);
+    if (kind === 'lock') {
+      if (ab.lockUsed) this.fail(`${AB.lock.name} was already used`);
+      this.tickAbilities();
+      ab.lockUsed = true;
+      this.maze.vaultLocked = true;
+      this.event(`The Assassin cast ${AB.lock.name}: the vault is sealed! Miners must roll a ${AB.lock.winRoll} to open it`, 'lock');
+    } else if (kind === 'teleport') {
+      if (ab.teleport > 0) this.fail(`${AB.teleport.name} is on cooldown`);
+      const n = this.maze.size;
+      if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= n || y >= n) this.fail('Pick a tile on the board');
+      if (this.maze.walls[y][x] === 1) this.fail('You cannot step into a wall');
+      if (a.pos.x === x && a.pos.y === y) this.fail('You are already there');
+      this.tickAbilities();
+      ab.teleport = AB.teleport.cooldown;
+      a.pos = { x, y };
+      this.event(`The Assassin used ${AB.teleport.name} to (${x},${y})`, 'teleport', 'assassin');
+    } else if (kind === 'freeze') {
+      if (ab.freeze > 0) this.fail(`${AB.freeze.name} is on cooldown`);
+      if (!MINERS.includes(target) || this.teams[target].eliminated) this.fail('Pick a miner team that is still in the game');
+      if (this.teams[target].frozen) this.fail('That team is already suffocating');
+      this.tickAbilities();
+      ab.freeze = AB.freeze.cooldown;
+      this.teams[target].frozen = true;
+      this.event(`The Assassin used ${AB.freeze.name} on ${TEAM_NAMES[target]}. They will lose their next turn`, 'freeze', target);
+    } else this.fail('Unknown ability');
 
-    this.event(`${TEAM_NAMES[this.currentTurn()]}'s turn`, 'turn');
-    this.changed();
+    this.advanceTurn();
+    this.settle([]);
   }
 
   onVault(team) {
@@ -220,56 +312,58 @@ class Game {
     return p.x === v.x && p.y === v.y;
   }
 
+  // returns the next pair of pawns that must fight, or null. Assassin fights come first.
   collisions() {
-    const a = this.teams.assassin.pos;
-    if (!a) return []; // assassin is off the board (cooldown)
-    return MINERS.filter((m) => !this.teams[m].eliminated && this.teams[m].pos.x === a.x && this.teams[m].pos.y === a.y);
+    const alive = MINERS.filter((m) => !this.teams[m].eliminated);
+    const same = (p, q) => p && q && p.x === q.x && p.y === q.y;
+    const a = this.teams.assassin.pos; // null while the assassin is down
+    for (const m of alive) if (same(this.teams[m].pos, a)) return [m, 'assassin'];
+    if (alive.length === 2 && same(this.teams.miner1.pos, this.teams.miner2.pos)) return ['miner1', 'miner2'];
+    return null;
   }
 
   // ---------- battles ----------
-  startBattle(miners) {
+  startBattle(sides) {
     this.phase = 'battle';
-    this.battle = { miner: miners[0], result: null };
-    this.event(`BATTLE BEGIN: ${TEAM_NAMES[miners[0]]} vs Assassin`, 'battle', miners[0]);
+    this.battle = { sides, result: null };
+    this.event(`BATTLE BEGIN: ${TEAM_NAMES[sides[0]]} vs ${TEAM_NAMES[sides[1]]}`, 'battle', sides[0], { also: sides[1] });
     this.changed();
   }
 
   resolveBattle(winner) {
     if (this.phase !== 'battle' || !this.battle) this.fail('No battle in progress');
     if (this.battle.result) this.fail('Battle already resolved. Press Continue');
-    const m = this.battle.miner;
-    const mt = this.teams[m];
-    if (winner === 'assassin') {
-      mt.lives = Math.max(0, mt.lives - 1);
-      mt.pos = { ...mt.spawn };
-      if (mt.lives === 0) {
-        mt.eliminated = true;
-        this.event(`${TEAM_NAMES[m]} has been ELIMINATED`, 'eliminated', m);
-      } else {
-        this.event(`Assassin won. ${TEAM_NAMES[m]} loses a life and respawns (${mt.lives} left)`, 'battle', m);
-      }
-      this.battle.result = 'assassin';
-    } else if (winner === 'miner') {
+    const { sides } = this.battle;
+    if (!sides.includes(winner)) this.fail('Bad winner');
+    const loser = sides.find((s) => s !== winner);
+    if (loser === 'assassin') {
       const cd = C.ASSASSIN_RESPAWN_COOLDOWN;
       this.teams.assassin.pos = cd > 0 ? null : { ...this.teams.assassin.spawn };
       this.teams.assassin.cooldown = cd;
-      this.event(`${TEAM_NAMES[m]} won the battle! Assassin is down${cd > 0 ? ` for ${cd} turn(s)` : ' and respawns'}`, 'battle', m);
-      this.battle.result = 'miner';
-    } else this.fail('Bad winner');
+      this.event(`${TEAM_NAMES[winner]} won the battle! Assassin is down${cd > 0 ? ` for ${cd} turn(s)` : ' and respawns'}`, 'battle', winner);
+    } else {
+      const mt = this.teams[loser];
+      mt.lives = Math.max(0, mt.lives - 1);
+      this.respawnMiner(loser);
+      if (mt.lives === 0) {
+        mt.eliminated = true;
+        this.event(`${TEAM_NAMES[loser]} has been ELIMINATED by ${TEAM_NAMES[winner]}`, 'eliminated', loser, { also: winner });
+      } else {
+        this.event(`${TEAM_NAMES[winner]} won. ${TEAM_NAMES[loser]} loses a life and respawns (${mt.lives} left)`, 'battle', loser, { also: winner });
+      }
+    }
+    this.battle.result = winner;
     this.changed();
   }
 
   continueGame() {
     if (this.phase !== 'battle' || !this.battle?.result) this.fail('Resolve the battle first');
-    const prevMiner = this.battle.miner;
+    const sides = this.battle.sides;
     this.battle = null;
     if (this.checkAssassinWin()) return;
-    const fights = this.collisions();
-    if (fights.length) return this.startBattle(fights);
-    if (!this.teams[prevMiner].eliminated && this.onVault(prevMiner)) return this.finish(prevMiner);
     this.phase = 'playing';
     this.ensureValidTurn();
-    this.afterTurnChange();
+    this.settle(sides.filter((s) => s !== 'assassin'));
   }
 
   checkAssassinWin() {
@@ -303,15 +397,16 @@ class Game {
       this.event(`Admin eliminated a life: ${TEAM_NAMES[team]} is ELIMINATED`, 'eliminated', team);
     } else if (t.eliminated && t.lives > 0) {
       t.eliminated = false;
-      t.pos = { ...t.spawn };
+      t.frozen = false;
+      this.respawnMiner(team);
       this.event(`${TEAM_NAMES[team]} is back in the game (${t.lives} lives)`, 'info', team);
     } else {
       this.event(`Admin set ${TEAM_NAMES[team]} lives to ${t.lives}`, 'info', team);
     }
     if (this.checkAssassinWin()) return;
     this.ensureValidTurn();
-    const fights = this.phase === 'playing' ? this.collisions() : [];
-    if (fights.length) return this.startBattle(fights); // e.g. revived onto the assassin
+    const fight = this.phase === 'playing' ? this.collisions() : null;
+    if (fight) return this.startBattle(fight); // e.g. revived onto another pawn
     this.changed();
   }
 
@@ -324,14 +419,15 @@ class Game {
     this.event(`Admin ELIMINATED ${TEAM_NAMES[team]}`, 'eliminated', team);
     if (this.checkAssassinWin()) return;
     this.ensureValidTurn();
-    const fights = this.phase === 'playing' ? this.collisions() : [];
-    if (fights.length) return this.startBattle(fights);
+    const fight = this.phase === 'playing' ? this.collisions() : null;
+    if (fight) return this.startBattle(fight);
     this.changed();
   }
 
   skipTurn() {
     if (this.phase !== 'playing') this.fail('Only during play');
     this.event(`Admin skipped ${TEAM_NAMES[this.currentTurn()]}'s turn`, 'info');
+    if (this.currentTurn() === 'assassin') this.tickAbilities();
     this.advanceTurn();
     this.afterTurnChange();
   }
@@ -344,6 +440,7 @@ class Game {
       walls: this.maze.walls,
       chests: this.maze.chests.filter((c) => !c.collected).map(({ id, tier, x, y }) => ({ id, tier, x, y })),
       vault: this.maze.vault,
+      vaultLocked: this.maze.vaultLocked,
       pawns: Object.fromEntries(
         Object.entries(this.teams)
           .filter(([k, t]) => !t.eliminated && t.pos)
@@ -354,7 +451,7 @@ class Game {
 
   teamSummary(team) {
     const t = this.teams[team];
-    return { lives: t.lives, points: t.points, chests: t.chests, eliminated: t.eliminated };
+    return { lives: t.lives, points: t.points, chests: t.chests, eliminated: t.eliminated, frozen: t.frozen };
   }
 
   viewFor(token) {
@@ -380,7 +477,8 @@ class Game {
     view.turn = this.currentTurn();
     view.memorizeEndsAt = this.memorizeEndsAt;
     view.winner = this.winner;
-    view.battle = this.battle ? { miner: this.battle.miner, result: this.battle.result } : null;
+    view.battle = this.battle ? { sides: this.battle.sides, result: this.battle.result } : null;
+    view.vaultLocked = this.maze.vaultLocked;
 
     if (role === 'admin' || role === 'assassin') {
       view.board = this.fullBoard();
@@ -388,9 +486,14 @@ class Game {
       view.events = this.events.slice(-40);
       view.vaultSteps = role === 'admin' ? this.maze.vaultSteps : undefined;
       view.assassinCooldown = this.teams.assassin.cooldown;
+      view.abilities = {
+        lock: { name: AB.lock.name, used: this.abilities.lockUsed, winRoll: AB.lock.winRoll, pushBack: AB.lock.pushBack },
+        teleport: { name: AB.teleport.name, cd: this.abilities.teleport, max: AB.teleport.cooldown },
+        freeze: { name: AB.freeze.name, cd: this.abilities.freeze, max: AB.freeze.cooldown },
+      };
     } else if (team && MINERS.includes(team)) {
       view.teams = { [team]: this.teamSummary(team) };
-      view.events = this.events.filter((e) => e.team === team || e.kind === 'turn' || e.kind === 'win').slice(-20);
+      view.events = this.events.filter((e) => e.team === team || e.also === team || ['turn', 'win', 'lock', 'dice'].includes(e.kind)).slice(-20);
       if (role === 'navigator') {
         const a = this.teams.assassin.pos;
         view.assassinPos = a ? { x: a.x, y: a.y } : null; // null = off the board (respawn cooldown)

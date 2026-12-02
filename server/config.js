@@ -12,6 +12,12 @@ module.exports = {
     silver: { count: 3, points: 1000 },
     gold:   { count: 2, points: 2000 },
   },
+  // Assassin abilities. Cooldowns count the assassin's own turns.
+  ABILITIES: {
+    lock:     { name: 'Cursed Seal', winRoll: 6, pushBack: 3 }, // one use: miners must roll winRoll on a d6 at the vault, else undo pushBack moves
+    teleport: { name: 'Shadow Step', cooldown: 4 },
+    freeze:   { name: 'Suffocate',   cooldown: 3 },
+  },
   ADMIN_USER: 'ADMIN-GAME',
   ADMIN_PASS: process.env.ADMIN_PASS || '1357',
   MAX_MAZE_ATTEMPTS: 5000,
