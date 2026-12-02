@@ -523,7 +523,7 @@
         <button class="btn btn-ghost btn-sm" data-action="cancel-ability">Cancel</button></div>`;
     }
     host.innerHTML = `<div class="ability-grid">
-        ${card('lock', '🔒', `Seal the vault. Miners must roll a ${ab.lock.winRoll} to win, or go back ${ab.lock.pushBack} moves.`)}
+        ${card('lock', '🔒', `Seal the vault. Miners must roll a ${ab.lock.winRoll} to win, or go back ${ab.lock.pushBack} move${ab.lock.pushBack === 1 ? "" : "s"}.`)}
         ${card('teleport', '✦', `Step to any open tile. ${ab.teleport.max}-turn cooldown.`)}
         ${card('freeze', '❄', `A miner team loses its next turn. ${ab.freeze.max}-turn cooldown.`)}
       </div>${hint}<div class="muted small">Using an ability takes your whole turn.</div>`;

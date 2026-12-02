@@ -205,7 +205,7 @@ class Game {
     const n = Math.min(AB.lock.pushBack, t.history.length);
     t.pos = n ? { ...t.history[t.history.length - n] } : { ...t.spawn };
     t.history.length -= n;
-    this.event(`${TEAM_NAMES[team]} rolled a ${roll}. The seal holds: pushed back ${AB.lock.pushBack} moves`, 'dice', team, { roll, ok: false });
+    this.event(`${TEAM_NAMES[team]} rolled a ${roll}. The seal holds: pushed back ${AB.lock.pushBack} move${AB.lock.pushBack === 1 ? "" : "s"}`, 'dice', team, { roll, ok: false });
     return false;
   }
 
