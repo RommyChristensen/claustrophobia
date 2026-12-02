@@ -18,6 +18,16 @@ module.exports = {
     teleport: { name: 'Shadow Step', cooldown: 10 },
     freeze:   { name: 'Suffocate',   cooldown: 5 },
   },
+  // Miner badges (badges.md). The admin sets them for each team's current miner; any number per miner.
+  BADGES: {
+    picklock:   { name: 'Picklock Master',        kind: 'passive', goldBonus: 1 },   // gold chests: +1x (2x total)
+    mathholic:  { name: 'Mathholic',              kind: 'passive', allBonus: 0.2 },  // all chests: +0.2x (adds to Picklock: 2.2x)
+    scrum:      { name: 'Scrum Master',           kind: 'passive' },                 // next miner spawns on the tile where this one fell
+    cyber:      { name: 'Cybersecurity Project',  kind: 'active' },                  // admin cancels one assassin battle (once per miner)
+    decoder:    { name: 'The Decoder',            kind: 'active', seconds: 10 },     // navigator sees the map again (once per game)
+    efficiency: { name: 'Efficiency Race Winner', kind: 'active', cooldown: 3 },     // navigator moves 2 tiles in one turn
+  },
+  KNOCKBACK_STEPS: 2, // Scrum Master / Cybersecurity: the admin moves the assassin to a tile this many steps away
   ADMIN_USER: 'ADMIN-GAME',
   ADMIN_PASS: process.env.ADMIN_PASS || '1357',
   MAX_MAZE_ATTEMPTS: 5000,
