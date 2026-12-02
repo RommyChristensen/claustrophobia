@@ -131,7 +131,8 @@
   [
     ...['floor2', 'floor3', 'wall-new'].map((n) => `tiles/${n}.jpg`),
     ...['chest-bronze', 'chest-silver', 'chest-gold', 'vault', 'miner1-new', 'miner2-new', 'assassin-new'].map((n) => `tiles/${n}.png`),
-    'background/battle-begin-background.jpeg',
+    'background/battle-mva.jpg',
+    'background/battle-mvm.jpg',
     'background/battle-begin-text.png',
   ].forEach((src) => {
     const img = new Image();
@@ -565,6 +566,7 @@
       const wasHidden = ob.classList.contains('hidden');
       ob.classList.remove('hidden');
       const [a, b] = S.battle.sides;
+      ob.classList.toggle('mvm', b !== 'assassin'); // miner vs miner uses its own background
       const nm = (t) => S.teamNames[t];
       $('#battle-vs').innerHTML = `<span style="color:var(--${a})">${esc(nm(a))}</span> <span class="muted">vs</span> <span style="color:var(--${b})">${esc(nm(b))}</span>`;
       const res = S.battle.result;
